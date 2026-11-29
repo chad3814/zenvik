@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/chad3814/zenvik/internal/testdisc/isoimage"
 	"github.com/chad3814/zenvik/internal/testdisc/udfimage"
 )
 
@@ -159,7 +160,35 @@ func runTool(ctx context.Context, dir string, stdin *os.File, stdout *os.File, n
 // ISOFromDir builds a UDF image of the files under dir, keeping their
 // relative paths (use Revision 0x0102 for a DVD).
 func ISOFromDir(dir string, opt udfimage.Options) ([]byte, error) {
-	files := map[string]udfimage.File{}
+	tree, err := readTree(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]udfimage.File, len(tree))
+	for name, b := range tree {
+		files[name] = udfimage.File{Data: b}
+	}
+	return udfimage.Build(files, opt)
+}
+
+// ISO9660FromDir builds an ISO 9660 image, without UDF, of the files
+// under dir, keeping their relative paths.
+func ISO9660FromDir(dir string, opt isoimage.Options) ([]byte, error) {
+	tree, err := readTree(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]isoimage.File, len(tree))
+	for name, b := range tree {
+		files[name] = isoimage.File{Data: b}
+	}
+	return isoimage.Build(files, opt)
+}
+
+// readTree reads every file under dir, keyed by slash-separated path
+// relative to dir.
+func readTree(dir string) (map[string][]byte, error) {
+	files := map[string][]byte{}
 	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return err
@@ -172,11 +201,8 @@ func ISOFromDir(dir string, opt udfimage.Options) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		files[filepath.ToSlash(rel)] = udfimage.File{Data: b}
+		files[filepath.ToSlash(rel)] = b
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return udfimage.Build(files, opt)
+	return files, err
 }

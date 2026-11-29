@@ -49,7 +49,7 @@ type Disc struct {
 	Path   string           // the path passed to Open
 	Kind   SourceKind       //
 	Format Format           // Blu-ray or DVD
-	Label  string           // UDF volume identifier, or the folder's name
+	Label  string           // the image's volume identifier, or the folder's name
 	Meta   *bluray.DiscMeta // disc library metadata (title, language); nil if absent
 	Titles []*Title         // ranked: the main title, if any, is Titles[0]
 	src    *source.Source

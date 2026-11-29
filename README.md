@@ -126,7 +126,8 @@ Exit codes: 0 success, 1 failure, 2 usage error, 3 unsupported or encrypted sour
 ## DVDs
 
 zenvik reads unencrypted DVD-Video discs: an ISO image, a `VIDEO_TS` folder, or a folder
-that contains one. `zenvik info` lists the disc's titles (numbered `01`, `02`, …) and picks
+that contains one. Images written with ISO 9660 alone (some Windows tools leave out the
+UDF file system a pressed DVD carries) work too. `zenvik info` lists the disc's titles (numbered `01`, `02`, …) and picks
 the main feature the same way it does for Blu-ray, including dropping decoy titles whose
 data rate is a sliver of the disc's highest. Rip a specific title with `--title`:
 
