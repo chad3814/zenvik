@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/chad3814/zenvik/internal/testdisc"
+	"github.com/chad3814/zenvik/internal/testdisc/isoimage"
 	"github.com/chad3814/zenvik/internal/testdisc/udfimage"
+	"github.com/chad3814/zenvik/iso9660"
 	"github.com/chad3814/zenvik/udf"
 )
 
@@ -65,7 +67,7 @@ func TestOpenPathVariants(t *testing.T) {
 
 	t.Run("file inside BDMV", func(t *testing.T) {
 		_, err := Open(filepath.Join(root, "BDMV", "index.bdmv"))
-		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "not a UDF disc image") {
+		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "not a UDF or ISO 9660 disc image") {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -222,6 +224,89 @@ func TestOpenDVDImage(t *testing.T) {
 	defer s.Close()
 	if s.Kind != ISO || s.Format != DVD || s.VideoTS != "VIDEO_TS" || s.Label != "SOME_DVD" {
 		t.Errorf("Source = %+v", s)
+	}
+}
+
+// TestOpenISO9660DVDImage opens DVD images written with ISO 9660 alone,
+// without the UDF bridge, as some Windows tools write them.
+func TestOpenISO9660DVDImage(t *testing.T) {
+	files := map[string]isoimage.File{"VIDEO_TS/VIDEO_TS.IFO": {Data: []byte("DVDVIDEO-VMG")}}
+	for _, tc := range []struct {
+		name  string
+		opt   isoimage.Options
+		label string
+	}{
+		{"primary", isoimage.Options{Label: "ev-sic"}, "EV-SIC"},
+		{"joliet", isoimage.Options{Label: "ev-sic", Joliet: true}, "ev-sic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, err := isoimage.Build(files, tc.opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(t.TempDir(), "dvd.iso")
+			if err := os.WriteFile(p, img, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Kind != ISO || s.Format != DVD || s.VideoTS != "VIDEO_TS" || s.Label != tc.label || s.Path != p {
+				t.Errorf("Source = %+v", s)
+			}
+			if s.Image != nil {
+				t.Error("Image is set for an image without UDF")
+			}
+			if _, err := fs.ReadFile(s.FS, "VIDEO_TS/VIDEO_TS.IFO"); err != nil {
+				t.Error(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenISO9660ImageWithoutDisc(t *testing.T) {
+	img, err := isoimage.Build(map[string]isoimage.File{"README.TXT": {Data: []byte("x")}}, isoimage.Options{Joliet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "data.iso")
+	if err := os.WriteFile(p, img, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(p)
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "VIDEO_TS/VIDEO_TS.IFO") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOpenCorruptISO9660Image(t *testing.T) {
+	img, err := isoimage.Build(map[string]isoimage.File{"VIDEO_TS/VIDEO_TS.IFO": {Data: []byte("DVDVIDEO-VMG")}},
+		isoimage.Options{Joliet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "cut.iso")
+	if err := os.WriteFile(p, img[:19*2048], 0o644); err != nil { // the descriptors, without the directories
+		t.Fatal(err)
+	}
+	_, err = Open(p)
+	if !errors.Is(err, iso9660.ErrCorrupt) {
+		t.Errorf("err = %v, want iso9660.ErrCorrupt", err)
+	}
+}
+
+func TestOpenNotAnImage(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "zeros.iso")
+	if err := os.WriteFile(p, make([]byte, 600*2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(p)
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "not a UDF or ISO 9660 disc image") {
+		t.Errorf("err = %v", err)
 	}
 }
 

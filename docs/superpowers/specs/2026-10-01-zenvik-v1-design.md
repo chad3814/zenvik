@@ -37,6 +37,7 @@ A single Go module `github.com/chad3814/zenvik`, built with Go 1.27, with **no c
 zenvik/
 ├── zenvik.go            # public facade: Open, Disc, Title, Rip, FormatName, options, errors
 ├── udf/                 # public: UDF reader → io/fs.FS over io.ReaderAt
+├── iso9660/             # public: ISO 9660 + Joliet reader → io/fs.FS, for images without UDF
 ├── bluray/              # public: index.bdmv, MovieObject.bdmv, MPLS, CLPI, bdmt meta parsers
 ├── dvd/                 # public: VIDEO_TS.IFO and VTS_nn_0.IFO parsers (added in M5)
 ├── internal/
@@ -52,11 +53,11 @@ zenvik/
 ```
 
 - The root package `zenvik` is the only API the CLI and GUI depend on.
-- `udf`, `bluray` and `dvd` are public, standalone parsers. They know nothing about zenvik and do no I/O beyond `io.ReaderAt` / `fs.FS`.
+- `udf`, `iso9660`, `bluray` and `dvd` are public, standalone parsers. They know nothing about zenvik and do no I/O beyond `io.ReaderAt` / `fs.FS`.
 - Everything else is `internal/` until its API stabilizes.
 - DVD (M5) added a `dvd/` parser and a new source kind. The facade API gained only additive fields (see the M5 spec).
 
-**Data flow:** `zenvik.Open(path)` → detect source → parse BDMV via `fs.FS` (UDF for ISO, `os.DirFS` for directories) → build `Disc{Titles}` → detect encryption → rank → `disc.Rip(ctx, title, opts)` → mount the ISO if needed → `mkvmerge` → progress events → MKV.
+**Data flow:** `zenvik.Open(path)` → detect source → parse BDMV via `fs.FS` (UDF for ISO, or ISO 9660 when the image has no UDF; `os.DirFS` for directories) → build `Disc{Titles}` → detect encryption → rank → `disc.Rip(ctx, title, opts)` → mount the ISO if needed → `mkvmerge` → progress events → MKV.
 
 **Third-party Go dependencies:** `github.com/spf13/cobra` (CLI) and `github.com/pelletier/go-toml/v2` (config). Everything else uses the standard library.
 
@@ -161,7 +162,7 @@ The mkvmerge implementation:
 ## 6. Sources and mounting
 
 - **BDMV directory:** accepts the directory containing `BDMV/` or the `BDMV/` directory itself. Uses `os.DirFS`. No mount is needed.
-- **ISO, scanning:** the public `udf` package reads the image directly. No mount.
+- **ISO, scanning:** the public `udf` package reads the image directly, or `iso9660` when the image has no UDF volume. No mount.
 - **ISO, ripping:** mount read-only for the duration of `Rip`:
 
 | OS | Mount | Unmount |
@@ -174,7 +175,11 @@ After mounting, zenvik checks that `BDMV/index.bdmv` exists at the mount point. 
 
 ### `udf` package
 
-Read-only `fs.FS` over `io.ReaderAt`. Supports UDF 1.02–2.60, including the metadata partition (2.50 and later, used by Blu-ray), multi-extent files, and files over 4 GB. Exposes the volume identifier for `Disc.Label`. ISO 9660 is not supported, because Blu-ray images are UDF.
+Read-only `fs.FS` over `io.ReaderAt`. Supports UDF 1.02–2.60, including the metadata partition (2.50 and later, used by Blu-ray), multi-extent files, and files over 4 GB. Exposes the volume identifier for `Disc.Label`. Blu-ray images are always UDF; DVD images usually carry UDF and ISO 9660 together (the UDF bridge), and then UDF is read.
+
+### `iso9660` package
+
+Read-only `fs.FS` over `io.ReaderAt` for images with no UDF volume, such as DVD-Video images some Windows tools write with ISO 9660 and Joliet alone (macOS, Linux and Windows all mount these). `internal/source` tries it only when `udf` reports `ErrNotUDF`; a damaged UDF volume is still an error. It uses the Joliet tree when there is one (names keep their case), else the primary tree with the `;1` version and a trailing `.` removed. It supports multi-extent files and skips extended attribute records. Rock Ridge is ignored, interleaved files can be listed but not read (`ErrUnsupported`), and only 2048-byte logical blocks are supported. `Open` reads the root directory, so a truncated image fails there with `ErrCorrupt`. `Source.Image` stays nil for these images, since it is the UDF image (used by the Linux UDF repair hint). Ripping still mounts the image; macOS's cd9660 driver doesn't join multi-extent files, which DVD-Video never needs (VOBs stay under 1 GiB).
 
 ### `bluray` package
 
@@ -239,6 +244,7 @@ template   = "{name}[ ({year})]/{name}[ ({year})].mkv"
 - **Parser tests:** builder round-trips, plus hand-built edge cases (empty STN, multi-angle, extension data blocks).
 - **Ranking golden tests:** simple movie, 3 duplicate copies of the main feature, 99-playlist obfuscation, TV-episode disc, extras-only disc, and an ambiguous pair. Each asserts the main ID and the `Ambiguous` flag.
 - **UDF tests:** a test-only Go writer (`internal/testdisc/udfimage`) builds UDF 1.02 and 2.50 (metadata partition) images in memory, written separately from the reader. A darwin integration test mounts its output with `hdiutil` to check it against an independent implementation. One externally produced UDF 1.02 image, made by `hdiutil makehybrid` through the committed `scripts/gen-udf-fixtures.sh`, is committed under `udf/testdata/`. (`mkudffs` can't fill images, and no available tool fills a UDF 2.50 image with a metadata partition.)
+- **ISO 9660 tests:** `internal/testdisc/isoimage` writes primary-only or Joliet images, optionally with multi-extent files and extended attribute records, written separately from the reader. Integration tests check it against macOS's cd9660 (`hdiutil attach`) and libarchive (`bsdtar`; it joins multi-extent files but ignores extended attribute records). `iso9660/testdata/hdiutil-joliet.iso`, made by `hdiutil makehybrid -iso -joliet` through `scripts/gen-iso9660-fixtures.sh`, is the committed external image.
 - **Encryption tests:** a generated clean M2TS and a scrambled variant.
 - **Naming and config:** table-driven tests covering precedence, optional groups, and sanitization.
 - **Integration (`//go:build integration`):** `ffmpeg -f mpegts -mpegts_m2ts_mode 1` generates real clips, `testdisc` writes the BDMV, and real mkvmerge rips it. Asserts duration, track count, languages, chapters, progress events, cancellation cleanup, and `.partial` handling. ISO mount tests run on macOS (`hdiutil`).

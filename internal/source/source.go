@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/chad3814/zenvik/iso9660"
 	"github.com/chad3814/zenvik/udf"
 )
 
@@ -70,9 +71,9 @@ type Source struct {
 	Kind    Kind
 	Format  Format
 	Path    string            // the ISO file, or the folder containing BDMV or VIDEO_TS
-	Label   string            // UDF volume identifier, or the folder's name
+	Label   string            // the image's volume identifier, or the folder's name
 	FS      fs.FS             // root contains BDMV/index.bdmv or <VideoTS>/VIDEO_TS.IFO
-	Image   *udf.Image        // the opened UDF image (ISO only)
+	Image   *udf.Image        // the opened UDF image (ISO only; nil for ISO 9660 without UDF)
 	VideoTS string            // name of the VIDEO_TS directory in FS (DVD only)
 	files   map[string]string // FlatBDMVDir: standard path → absolute real path
 	close   func() error
@@ -145,29 +146,55 @@ func openDir(dir string) (*Source, error) {
 	return nil, explain(root)
 }
 
+// openImage opens a disc image: UDF, which pressed discs carry, or, for
+// images some tools write without the UDF bridge, ISO 9660.
 func openImage(name string) (*Source, error) {
 	img, err := udf.OpenImage(name)
 	switch {
 	case errors.Is(err, udf.ErrNotUDF):
-		return nil, fmt.Errorf("%w: %s is not a UDF disc image", ErrUnsupported, name)
+		return openISO9660(name)
 	case errors.Is(err, udf.ErrUnsupported):
 		return nil, fmt.Errorf("%w: %s: %w", ErrUnsupported, name, err)
 	case err != nil:
 		return nil, err
 	}
-	_, err = fs.Stat(img, "BDMV/index.bdmv")
-	if err == nil {
-		return &Source{Kind: ISO, Format: Bluray, Path: name, Label: img.Label(), FS: img, Image: img, close: img.Close}, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		img.Close()
+	s := &Source{Kind: ISO, Path: name, Label: img.Label(), FS: img, Image: img, close: img.Close}
+	return imageSource(s)
+}
+
+// openISO9660 opens an image that has no UDF volume as ISO 9660. Source.Image
+// stays nil: it is the UDF image only.
+func openISO9660(name string) (*Source, error) {
+	img, err := iso9660.OpenImage(name)
+	switch {
+	case errors.Is(err, iso9660.ErrNotISO9660):
+		return nil, fmt.Errorf("%w: %s is not a UDF or ISO 9660 disc image", ErrUnsupported, name)
+	case errors.Is(err, iso9660.ErrUnsupported):
+		return nil, fmt.Errorf("%w: %s: %w", ErrUnsupported, name, err)
+	case err != nil:
 		return nil, err
 	}
-	if vts := videoTSDir(img); vts != "" {
-		return &Source{Kind: ISO, Format: DVD, Path: name, Label: img.Label(), FS: img, Image: img, VideoTS: vts, close: img.Close}, nil
+	return imageSource(&Source{Kind: ISO, Path: name, Label: img.Label(), FS: img, close: img.Close})
+}
+
+// imageSource sets the format of opened image s from its tree, closing s
+// if the tree holds neither a Blu-ray nor a DVD.
+func imageSource(s *Source) (*Source, error) {
+	_, err := fs.Stat(s.FS, "BDMV/index.bdmv")
+	if err == nil {
+		s.Format = Bluray
+		return s, nil
 	}
-	img.Close()
-	return nil, explain(name)
+	if !errors.Is(err, fs.ErrNotExist) {
+		s.Close()
+		return nil, err
+	}
+	if vts := videoTSDir(s.FS); vts != "" {
+		s.Format, s.VideoTS = DVD, vts
+		return s, nil
+	}
+	s.Close()
+	return nil, explain(s.Path)
 }
 
 // explain builds the ErrUnsupported error for a tree that is neither a
